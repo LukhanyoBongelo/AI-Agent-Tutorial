@@ -5,6 +5,7 @@ from langchain_openai import ChatOpenAI
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import PydanticOutputParser
 import json, re, sys, os
+import html as html_escape
 from openai import OpenAI
 from docx import Document
 
@@ -425,14 +426,16 @@ try:
         html_content = f.read()
     # Set the browser tab and document title to the client's name
     client_name = proposal_data.get("clientName") or "New Client"
+    safe_title = html_escape.escape(str(client_name))
     html_content = re.sub(
-    r"<title>.*?</title>",
-    f"<title>{client_name} - Investment Proposal</title>",
-    html_content,
-    count=1,
-    flags=re.IGNORECASE | re.DOTALL
-)
+        r"<title>.*?</title>",
+        f"<title>{safe_title} - Investment Proposal</title>",
+        html_content,
+        count=1,
+        flags=re.IGNORECASE | re.DOTALL
+    )
 
+    # Safely serialize the proposal for embedding in JavaScript.
     proposal_json = json.dumps(
         proposal_data,
         ensure_ascii=False
@@ -443,8 +446,11 @@ try:
 window.addEventListener("load", function () {{
     try {{
         const proposal = {proposal_json};
+        if (typeof window.loadProposal !== "function") {{
+            throw new Error("window.loadProposal is not available.");
+        }}
         window.loadProposal(proposal);
-        console.log("AI proposal successfully loaded.");
+        console.log("AI proposal successfully loaded:", proposal.clientName);
     }} catch (error) {{
         console.error("Could not load AI proposal:", error);
     }}
@@ -452,16 +458,13 @@ window.addEventListener("load", function () {{
 </script>
 """
 
-    if "</body>" not in html_content.lower():
-        raise ValueError("Could not find closing body tag in HTML file.")
+    # Insert before the FINAL closing body tag.
+    body_matches = list(re.finditer(r"</body\s*>", html_content, flags=re.IGNORECASE))
+    if not body_matches:
+        raise ValueError("Could not find the final closing </body> tag in challenge-generator.html.")
 
-    html_content = re.sub(
-        r"</body\s*>",
-        loader_script + "\n</body>",
-        html_content,
-        count=1,
-        flags=re.IGNORECASE
-    )
+    insert_at = body_matches[-1].start()
+    html_content = html_content[:insert_at] + loader_script + "\n" + html_content[insert_at:]
 
     generated_html_path = os.path.join(
         base_dir,
